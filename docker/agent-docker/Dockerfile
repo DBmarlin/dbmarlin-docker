@@ -14,10 +14,11 @@ ENV LANG=en_US.utf8
 
 WORKDIR /opt/
 
-RUN useradd dbmarlin 
-RUN apt update -y
-RUN apt-get install curl inetutils-tools locales -y 
-RUN apt-get install iputils-ping -y
+RUN useradd dbmarlin
+# Update and install in one layer so a stale/empty cached apt index is never reused,
+# and fail the update outright if any mirror can't be reached (apt otherwise exits 0)
+RUN apt-get -o Acquire::Retries=3 update --error-on=any && \
+    apt-get install -y curl inetutils-tools locales iputils-ping
 
 RUN curl https://download.dbmarlin.com/dbmarlin-agent-Linux-x64-$VERSION.tar.gz --output dbmarlin-agent-Linux-x64-$VERSION.tar.gz
 RUN tar -xzvf dbmarlin-agent-Linux-x64-$VERSION.tar.gz

@@ -17,13 +17,10 @@ WORKDIR /opt/
 RUN mkdir /dbmarlin-install
 RUN mkdir /opt/dbmarlin
 RUN useradd dbmarlin
-RUN apt update -y
-RUN apt-get install curl inetutils-tools locales -y 
-RUN apt-get install iputils-ping -y
-RUN apt-get install net-tools -y
-RUN apt-get install apache2-utils -y
-RUN apt-get install openssl -y
-RUN apt-get install vim -y
+# Update and install in one layer so a stale/empty cached apt index is never reused,
+# and fail the update outright if any mirror can't be reached (apt otherwise exits 0)
+RUN apt-get -o Acquire::Retries=3 update --error-on=any && \
+    apt-get install -y curl inetutils-tools locales iputils-ping net-tools apache2-utils openssl vim
 
 RUN curl https://download.dbmarlin.com/dbmarlin-Linux-x64-$VERSION.tar.gz --output dbmarlin-Linux-x64-$VERSION.tar.gz
 RUN tar -xzvf dbmarlin-Linux-x64-$VERSION.tar.gz -C /dbmarlin-install/
