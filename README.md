@@ -77,3 +77,16 @@ Switch to the correct namespace and context and then run the wrapper script whic
 ```bash
 cd k8s/agent-k8s && agent-k8s-deploy.sh
 ```
+
+#### Trusting internal / private CA certificates
+
+If a monitored database uses a certificate signed by an internal CA (for example MongoDB with TLS), the agent's Java truststore needs to trust that CA. Don't edit the JRE `cacerts` file inside the pod - it is lost whenever the pod restarts or the image is upgraded. Instead put the CA certificate(s) in a ConfigMap. An init container in `agent-k8s-deploy.yaml` builds a truststore from the default CAs plus your certificates every time the pod starts, and the agent JVM is pointed at it.
+
+```bash
+kubectl create configmap dbmarlin-agent-custom-ca \
+  --from-file=internal-root-ca.pem \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl rollout restart deployment/dbmarlin-agent
+```
+
+Each file must be PEM format and may contain several certificates. The ConfigMap is optional - without it the agent trusts only the default public CAs. For a database that needs TLS, also enable it in the connection string (for MongoDB add `tls=true`).

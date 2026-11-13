@@ -1,3 +1,26 @@
+# DBmarlin agent Deployment.
+#
+# Trusting internal / private CA certificates (optional)
+# The agent's bundled JRE only trusts the public CAs in its default cacerts file. Editing that
+# file in a running pod is lost on restart/upgrade. Instead, an init container (same image)
+# builds a truststore at every pod start: a copy of the image's default cacerts plus every PEM
+# certificate found in the "dbmarlin-agent-custom-ca" ConfigMap. The agent JVM is pointed at it
+# via CATALINA_OPTS. No PVC, no image change; survives restarts and upgrades.
+#
+# If you don't need custom CAs, do nothing: the ConfigMap is optional and the truststore is
+# then just a copy of the default.
+#
+# To add certificates, create/update the ConfigMap from PEM files (a file may hold several
+# certs; --from-file=<directory> adds every file in it, so keep keys out of that directory):
+#   kubectl create configmap dbmarlin-agent-custom-ca \
+#     --from-file=internal-root-ca.pem --from-file=mongo-ca.pem \
+#     --dry-run=client -o yaml | kubectl apply -f -
+# then restart the pod to rebuild the truststore:
+#   kubectl rollout restart deployment/dbmarlin-agent
+#
+# Check what the agent trusts:
+#   kubectl exec deploy/dbmarlin-agent -c dbmarlin-agent -- bash -c \
+#     '$(ls -d /opt/dbmarlin/java/*/)bin/keytool -list -keystore /opt/dbmarlin-truststore/cacerts -storepass changeit | grep custom-'
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -10,8 +33,51 @@ spec:
   template:
     metadata:
       labels:
-        app: dbmarlin-agent 
+        app: dbmarlin-agent
     spec:
+      initContainers:
+      - name: build-truststore
+        image: dbmarlin/dbmarlin-agent:latest
+        command: ["/bin/bash", "-c"]
+        args:
+        - |
+          set -euo pipefail
+          JRE=$(ls -d /opt/dbmarlin/java/*/ | head -1)
+          KEYTOOL="${JRE}bin/keytool"
+          TS=/opt/dbmarlin-truststore/cacerts
+          cp "${JRE}lib/security/cacerts" "$TS"
+          chmod 644 "$TS"
+          count=0
+          for f in /opt/dbmarlin-custom-ca/*; do
+            [ -f "$f" ] || continue
+            work=$(mktemp -d)
+            # Split bundles: keytool only imports the first certificate in a file
+            awk -v d="$work" '/BEGIN CERTIFICATE/{n++} n{print > (d "/c" n ".pem")}' "$f"
+            set -- "$work"/c*.pem
+            [ -f "$1" ] || { echo "ERROR: no PEM certificate found in $f"; exit 1; }
+            i=0
+            for pem in "$@"; do
+              i=$((i+1))
+              "$KEYTOOL" -importcert -noprompt -trustcacerts \
+                -alias "custom-$(basename "$f")-$i" \
+                -file "$pem" -keystore "$TS" -storepass changeit
+              count=$((count+1))
+            done
+          done
+          echo "Truststore built: $count custom certificate(s) added to default CAs"
+        resources:
+          limits:
+            cpu: "0.5"
+            memory: "256Mi"
+          requests:
+            cpu: "0.1"
+            memory: "64Mi"
+        volumeMounts:
+        - name: truststore
+          mountPath: /opt/dbmarlin-truststore
+        - name: custom-ca
+          mountPath: /opt/dbmarlin-custom-ca
+          readOnly: true
       containers:
       - name: dbmarlin-agent
         image: dbmarlin/dbmarlin-agent:latest
@@ -22,6 +88,13 @@ spec:
           value: "http://dbmarlin-service:9090/archiver"
         - name: DBMARLIN_API_KEY
           value: "replace-with-base64-encoded-user:pass"
+        # Read by Tomcat's catalina.sh. Add other JVM flags here too (proxy, -Xmx, ...).
+        - name: CATALINA_OPTS
+          value: "-Djavax.net.ssl.trustStore=/opt/dbmarlin-truststore/cacerts -Djavax.net.ssl.trustStorePassword=changeit"
+        volumeMounts:
+        - name: truststore
+          mountPath: /opt/dbmarlin-truststore
+          readOnly: true
         resources:
           limits:
             cpu: "1"
@@ -34,4 +107,11 @@ spec:
             port: 9080
           initialDelaySeconds: 60
           periodSeconds: 30
+      volumes:
+      - name: truststore
+        emptyDir: {}
+      - name: custom-ca
+        configMap:
+          name: dbmarlin-agent-custom-ca
+          optional: true
       restartPolicy: Always
