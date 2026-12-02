@@ -13,4 +13,4 @@ patches:
 
 images:
   - name: dbmarlin/dbmarlin-server
-    newTag: 6.10.0 # Change this tag to upgrade DBmarlin
+    newTag: 6.11.0 # Change this tag to upgrade DBmarlin
